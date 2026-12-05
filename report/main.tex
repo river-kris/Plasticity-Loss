@@ -15,7 +15,7 @@
 \documentclass[conference]{IEEEtran}
 \usepackage{graphicx}
 \usepackage{booktabs}
-\usepackage{amsmath}
+\usepackage{amsmath,amssymb}
 \usepackage{xcolor}
 \usepackage{hyperref}
 \graphicspath{{../figures/}{figures/}}  % local repo, or Overleaf with figures/ uploaded next to main.tex
@@ -24,7 +24,7 @@
 
 \begin{document}
 
-\title{When Learners Stop Learning: Diagnosing and Mitigating\\Plasticity Loss in Deep Reinforcement Learning}
+\title{When Learners Stop Learning: Diagnosing and Mitigating Plasticity Loss in Deep Reinforcement Learning}
 
 \author{\IEEEauthorblockN{Group ID: \textbf{TODO}}
 \IEEEauthorblockA{TODO Name (Student ID TODO)\\
@@ -33,78 +33,63 @@ CMPE 401, University of British Columbia}}
 \maketitle
 
 \begin{abstract}
-\begin{outline}
-  \item 1 sentence problem: networks trained on a changing stream lose the ability to fit new targets (plasticity loss), which matters for RL because targets are always non-stationary.
-  \item 1 sentence what we did: controlled study on one laptop GPU -- permuted MNIST and DQN on MinAtar; tracked 7 internal diagnostics; compared L2, shrink-and-perturb, ReDo against a fresh-network reference.
-  \item 2 sentences findings: (i) pMNIST: accuracy 91.5\%$\to$85.8\% over 500 tasks; all three mitigations remove it, ReDo beats even a fresh network (93.1\%). (ii) Standard RL stressors (single-game task shifts, replay ratio up to 16) did \emph{not} hurt performance even though diagnostics degraded; plasticity loss appeared only when the agent had to learn a \emph{new game} after prior training (Asterix return 2.3$\to$0.7 after 8 prior segments).
-  \item 1 sentence diagnostic: weight norm at the switch predicts the deficit (Spearman $\rho=-0.85$); dormant fraction does not ($\rho=-0.30$, n.s.).
-\end{outline}
+Neural networks trained on a changing stream of data can gradually lose the ability to learn new things, a failure known as plasticity loss. Reinforcement learning (RL) is especially exposed, because its targets never stop changing. We study plasticity loss in a controlled setting on a single laptop GPU: continual supervised learning on permuted MNIST, and DQN on MinAtar under four different stressors. Throughout training we track seven internal diagnostics and compare three mitigations (L2 regularisation, shrink-and-perturb, and ReDo) against a freshly initialised reference network. On permuted MNIST, test accuracy falls from 92.3\% to 85.8\% over 500 tasks; all three mitigations remove the decline, and ReDo even beats a fresh network (93.1\%). In RL, the common stressors (permuted observations within one game, and replay ratios up to 16) degrade the diagnostics but do \emph{not} reduce return. Plasticity loss appears only when the agent must learn a new game after prior training: Asterix return drops from 2.29 to 0.70 after eight prior segments. Across both settings, weight-norm growth tracks the lost learning ability (Spearman $\rho=-0.85$ in RL), while the widely used dormant-unit fraction does not ($\rho=-0.30$); accordingly, L2 is the most effective mitigation in RL.
 \end{abstract}
 
 % ---------------------------------------------------------------------------
 \section{Introduction}
-\begin{outline}
-  \item Motivation: deployed/continual learners and every RL agent face non-stationary targets (bootstrapped values, changing policy and data). ``Plasticity loss'': trained networks become worse at learning new things than a freshly initialised one \cite{dohare2024loss,lyle2022capacity}.
-  \item Why it matters / real-world framing (rubric asks for a real-world problem): long-running agents (robots, recommender systems, game AI) that must keep adapting; resets are expensive and throw away knowledge.
-  \item Gap we address: many proposed diagnostics (dormant units, rank, weight norm) and mitigations, usually evaluated on large compute budgets; unclear which signal actually predicts lost learning ability, and whether common RL stressors induce it at small scale.
-  \item Research questions (state explicitly, reuse in Results headings):
-    RQ1 Can we induce plasticity loss on a single laptop GPU?
-    RQ2 Which internal signal predicts it?
-    RQ3 Which mitigation fixes it, at what cost?
-  \item Contributions (bullet list, 3 items): (1) reproducible, CUDA-graph-accelerated testbed (7$\times$ faster than eager PyTorch); (2) negative result: task shifts and high replay ratio in single-game MinAtar degrade diagnostics without hurting return -- diagnostics $\neq$ performance; (3) a $k$-prior-segments experiment that isolates plasticity loss in RL, with weight norm as the predictor and L2 as the most effective mitigation.
-\end{outline}
+Most deep learning assumes a fixed training distribution, but many deployed systems must keep learning as their world changes: a recommender adapting to new users, a robot moving to a new site, a game agent facing a new opponent. RL agents face this even in a fixed environment, since the policy, the data it collects and the bootstrapped value targets all shift during training. A growing body of work shows that networks trained this way can lose \emph{plasticity}: after enough training they learn new targets more slowly, and less well, than a freshly initialised network would~\cite{dohare2024loss,lyle2022capacity,nikishin2022primacy}. The simplest fix, periodically resetting the network, is expensive and throws away what the agent knows. Cheaper fixes need a way to tell \emph{when} plasticity is being lost.
+
+Many diagnostics have been proposed for this, including the fraction of dormant units~\cite{sokar2023dormant}, the rank of the learned representation~\cite{kumar2021implicit}, and the weight norm~\cite{lyle2023understanding}, along with matching mitigations. They are usually studied separately, at large compute budgets, and on the single stressor each paper introduced. It is therefore unclear which signal actually predicts lost learning ability, and whether the usual stressors cause it at all at small scale. We address three questions:
+\begin{itemize}
+  \item \textbf{RQ1}: Can plasticity loss be induced and measured on a single laptop GPU, in supervised learning and in RL?
+  \item \textbf{RQ2}: Which internal signal predicts it?
+  \item \textbf{RQ3}: Which mitigation prevents it, and at what cost?
+\end{itemize}
+
+Our contributions are: (1)~a small, reproducible testbed of a custom DQN and permuted MNIST with CUDA-graph-captured updates (about $7\times$ faster than eager PyTorch), running 87 experiments in about 21 GPU-hours; (2)~a negative result: permuting observations within one game, and raising the replay ratio to 16, degrade every diagnostic yet leave return intact, so degraded diagnostics alone do not imply degraded learning; and (3)~a prior-training sweep that does isolate plasticity loss in RL, in which weight norm, not dormancy, predicts the deficit and L2 is the most effective mitigation.
 
 % ---------------------------------------------------------------------------
 \section{Related Work}
-\begin{outline}
-  \item Loss of plasticity in continual supervised learning: Dohare et al.\ \cite{dohare2024loss} (permuted MNIST, continual backprop); warm-starting gap and shrink-and-perturb \cite{ash2020warm}.
-  \item Plasticity in deep RL: primacy bias and resets \cite{nikishin2022primacy}; capacity loss and InFeR \cite{lyle2022capacity}; implicit under-parameterisation / srank \cite{kumar2021implicit}; dormant neurons and ReDo \cite{sokar2023dormant}; weight-norm / curvature view \cite{lyle2023understanding}.
-  \item Survey for the taxonomy of causes and mitigations \cite{klein2024survey}.
-  \item Position: we re-use these diagnostics and mitigations; our contribution is a matched, small-scale comparison and the observation that which stressor you pick decides whether you see the effect at all.
-\end{outline}
+\textbf{Continual supervised learning.} Ash and Adams~\cite{ash2020warm} showed that a network warm-started on part of a dataset generalises worse than one trained from scratch, and that shrinking the weights and adding noise (shrink-and-perturb) closes the gap. Dohare et al.~\cite{dohare2024loss} demonstrated loss of plasticity at scale on permuted MNIST and other continual benchmarks, linked it to dormant units, weight growth and falling effective rank, and proposed continual backpropagation, which keeps re-initialising little-used units.
+
+\textbf{Plasticity in deep RL.} Nikishin et al.~\cite{nikishin2022primacy} described the \emph{primacy bias}, in which agents overfit early experience, especially at high replay ratios, and showed that periodically resetting the last layers restores performance. Kumar et al.~\cite{kumar2021implicit} found that bootstrapping collapses the rank (srank) of learned features. Lyle et al.~\cite{lyle2022capacity} measured \emph{capacity loss} as a network's ability to fit fresh random targets, the basis of our plasticity probe, and later argued that weight-norm growth and loss-landscape curvature, rather than any one representation statistic, drive plasticity loss~\cite{lyle2023understanding}. Sokar et al.~\cite{sokar2023dormant} tied the effect to dormant neurons and proposed ReDo, which recycles them. Abbas et al.~\cite{abbas2023loss} showed plasticity loss when agents switch between Atari games, which motivates our multi-game experiments. Klein et al.~\cite{klein2024survey} survey proposed causes and mitigations.
+
+\textbf{Our position.} We reuse these diagnostics and mitigations rather than proposing new ones. Our contribution is a matched comparison on a small budget, where every method sees identical data streams, and two findings that the separate studies do not show: the choice of stressor decides whether plasticity loss is visible at all, and dormancy and weight norm, often reported together, can disagree.
 
 % ---------------------------------------------------------------------------
 \section{Methods}
 
 \subsection{Settings}
-\begin{outline}
-  \item \textbf{Permuted MNIST}: 2$\times$100 ReLU MLP, Adam lr $10^{-3}$, 500 tasks $\times$ 10k examples, one epoch each, new pixel permutation per task. Note the pilot: 3$\times$256 MLP showed no loss in 50 tasks $\to$ chose smaller net.
-  \item \textbf{DQN on MinAtar} \cite{young2019minatar,mnih2015human}: reference conv Q-network (16 ch, 128 hidden), lr $10^{-4}$, $\gamma=0.99$, buffer 100k, batch 32, target update 1k, $\epsilon$ 1$\to$0.1 over 100k steps. Our own $\sim$250-line implementation instead of SB3 (direct access to activations/optimizer; CUDA graphs).
-  \item Stressors (one paragraph each, maybe a small table):
-    (a) Breakout task shifts -- observation channels re-permuted every 200k steps, 2M steps (RL analogue of permuted MNIST);
-    (b) replay ratio 1/4/8/16 on Breakout (primacy bias);
-    (c) game cycling Breakout$\to$Space Invaders$\to$Asterix, 3 passes, incl.\ a 4$\times$ narrower net and RR 4 (pilot);
-    (d) \textbf{$k$-sweep}: $k\in\{0,1,2,4,8\}$ segments of 200k steps alternating Breakout/Space Invaders (always ending on SI), then learn Asterix for 200k steps. $k=0$ = fresh network. Explain why this design separates plasticity loss (degrades steadily with $k$) from one-off negative transfer (drop at $k=1$ then flat).
-\end{outline}
+\textbf{Permuted MNIST.} Each of 500 tasks applies a new fixed random permutation to the pixels of 10{,}000 MNIST training images. A 2-layer ReLU MLP (100 units per layer) is trained on each task for one epoch with Adam (learning rate $10^{-3}$, batch 16) and evaluated on the equally permuted test set. Every task is equally hard, so any decline in accuracy reflects the learner, not the data. A pilot with a 3$\times$256 MLP showed no decline within 50 tasks, so we chose the smaller network to make the effect visible on our budget.
+
+\textbf{DQN on MinAtar.} MinAtar~\cite{young2019minatar} provides miniature Atari games with $10\times10$ multi-channel binary observations. We follow its reference DQN~\cite{mnih2015human}: one $3\times3$ convolution with 16 channels, a 128-unit hidden layer, Huber loss, discount 0.99, a 100k-transition replay buffer, batch 32, target-network updates every 1{,}000 steps, and $\epsilon$-greedy exploration annealed from 1 to 0.1 over 100k steps, using Adam (learning rate $10^{-4}$) in place of RMSprop. We replaced the Stable-Baselines3 implementation planned in our proposal with our own $\sim$250-line DQN. The diagnostics and mitigations need direct access to activations and optimiser state between updates, and the small update step can then be captured as a CUDA graph, about $7\times$ faster than eager execution for a network this small.
+
+\textbf{RL stressors.} We test four ways to induce plasticity loss:
+(a)~\emph{task shifts}: on Breakout, the observation channels are re-permuted every 200k steps for 2M steps (10 tasks), the RL analogue of permuted MNIST;
+(b)~\emph{replay ratio}: 1, 4, 8 or 16 gradient updates per environment step on Breakout (1M steps; 500k at ratio 16), the setting of the primacy bias;
+(c)~\emph{game cycling} (pilot, 2 seeds): Breakout$\to$Space Invaders$\to$Asterix, switching every 200k steps for three passes, also with a $4\times$ narrower network and at replay ratio 4;
+(d)~the \emph{$k$-sweep}: $k\in\{0,1,2,4,8\}$ prior segments of 200k steps alternating Breakout and Space Invaders, always ending on Space Invaders, followed by 200k steps of Asterix, which never appears among the priors. We measure Asterix return over the last 50k steps. $k=0$ is the fresh-network reference.
+When games switch, observations are zero-padded to six channels and all games share one six-action space. The $k$-sweep separates two explanations for a deficit. One-off negative transfer from the preceding game predicts a drop at $k=1$ (the preceding game is the same for all $k\ge1$) and then a plateau. Plasticity loss predicts a deficit that keeps growing with the amount of prior training.
 
 \subsection{Diagnostics}
-\begin{outline}
-  \item Short definitions with equations: dormant fraction (normalised activation $\le\tau=0.1$ \cite{sokar2023dormant}), dead fraction, effective rank \cite{roy2007effective}, srank \cite{kumar2021implicit}, weight and gradient $\ell_2$ norms, plasticity probe (MSE after 200 steps fitting random targets with a copy of the net \cite{lyle2022capacity}).
-  \item Logged every 10k steps (RL) / every task (MNIST).
-\end{outline}
+All diagnostics are computed on a batch of 1{,}024 inputs: training images of the current task, or states from the most recent 10k replay transitions. For hidden unit $i$ in layer $\ell$ (a channel, for convolutions), let $s_i = \mathbb{E}|h_i| / \tfrac{1}{N_\ell}\sum_j \mathbb{E}|h_j|$ be its mean activation normalised by its layer's average. A unit is \emph{dormant} if $s_i\le\tau=0.1$~\cite{sokar2023dormant} and \emph{dead} if it is never active on the batch. For the penultimate-layer feature matrix with normalised singular values $p_k=\sigma_k/\sum_j\sigma_j$, the \emph{effective rank} is $\exp(-\sum_k p_k\log p_k)$~\cite{roy2007effective}, and \emph{srank} is the smallest $k$ whose top-$k$ singular values hold 99\% of the total~\cite{kumar2021implicit}. We also log the global weight and gradient $\ell_2$ norms. The \emph{plasticity probe}~\cite{lyle2022capacity} trains a copy of the network for 200 Adam steps to regress fixed random Gaussian targets and reports the final MSE (lower = more plastic). Diagnostics are logged every task in permuted MNIST and every 10k environment steps in RL; the probe runs every 10 tasks or 50k steps.
 
 \subsection{Mitigations}
-\begin{outline}
-  \item none; L2 (Adam weight decay $10^{-4}$); shrink-and-perturb $\theta\leftarrow0.8\theta+0.2\theta_{\text{fresh}}$ every 50k steps \cite{ash2020warm}; ReDo every 25k steps \cite{sokar2023dormant}; fresh reference = full re-init at each task boundary \cite{nikishin2022primacy}.
-\end{outline}
+\textbf{L2} adds weight decay $10^{-4}$ to Adam. \textbf{Shrink-and-perturb}~\cite{ash2020warm} periodically sets $\theta\leftarrow0.8\,\theta+0.2\,\theta_{\text{fresh}}$, with $\theta_{\text{fresh}}$ a new random initialisation. \textbf{ReDo}~\cite{sokar2023dormant} periodically re-initialises the incoming weights of dormant units, zeroes their outgoing weights and resets their Adam moments. In permuted MNIST both act at every task boundary; in RL, shrink-and-perturb acts every 50k and ReDo every 25k environment steps. The \textbf{fresh} reference re-initialises the whole network (and optimiser) at every task boundary~\cite{nikishin2022primacy}. It is not a practical method, since it discards all prior learning, but it shows what an agent with full plasticity achieves.
 
 \subsection{Protocol and compute}
-\begin{outline}
-  \item 3 seeds (2 for the pilot); data stream depends only on seed, so every mitigation sees identical tasks. Mean $\pm$ 95\% CI.
-  \item Hardware: RTX 3060 Laptop 6 GB. CUDA-graph capture of the update step, $\sim$2,150 env steps/s at RR 1. Total: 87 runs, 4 unattended sweeps (give total GPU-hours from runs/\_sweeps/*.log).
-\end{outline}
+Every configuration uses 3 seeds (2 in the game-cycling pilot). The task stream (permutations, game order) depends only on the seed, so all mitigations see identical tasks. We report means with 95\% confidence intervals across seeds. All runs used one RTX 3060 Laptop GPU (6\,GB), reaching about 2{,}150 environment steps/s at replay ratio 1. A resumable sweep runner executed all 87 runs unattended in about 21 GPU-hours. Code, configurations and figure scripts are in the repository listed at the end of this paper.
 
 % ---------------------------------------------------------------------------
 \section{Results}
 
 \subsection{RQ1a: Plasticity loss in permuted MNIST}
-\begin{outline}
-  \item Fig.~\ref{fig:pmnist}: cut current 10-panel figure down to 4 panels -- task accuracy, dormant fraction, effective rank, weight norm. (Regenerate with a \texttt{--metrics} subset.)
-  \item Table~\ref{tab:pmnist}. Baseline: 91.5\%$\to$85.8\%; dormant 0.43$\to$0.75; effective rank 31.5$\to$7.8; weight norm 38$\to$154; probe loss 0.93$\to$4.28. Fresh net stays 91.1\%.
-  \item Mitigations: ReDo 93.1\%, S\&P 92.2\%, L2 92.0\% -- all above fresh (they also keep useful features: positive forward transfer).
-  \item Interesting: L2 still has 54\% dormant units yet no accuracy loss $\to$ dormant fraction alone is not sufficient to explain loss. Weight norm is the signal that separates ``none'' from all others.
-  \item TODO analysis: lead time -- at which task does each diagnostic cross a threshold vs when accuracy drops by 1 pt? (answers ``predicts \emph{before}'' from the proposal.)
-\end{outline}
+Permuted MNIST shows clear plasticity loss (Fig.~\ref{fig:pmnist}, Table~\ref{tab:pmnist}). Without mitigation, test accuracy peaks at 92.3\% in the first tasks and then declines steadily, falling below the fresh-network reference (91.1\%) by task 37 and ending at 85.8\% after 500 tasks. Because every task is equally hard and the fresh network's accuracy stays flat, this decline reflects the network's lost ability to learn, not harder tasks. Online training accuracy falls in parallel (84\%$\to$75\%), confirming that each new task is learned more slowly. The internal state degrades with it: the dormant fraction rises from 0.10 to 0.75, the effective rank of the penultimate layer rises briefly to 35 and then falls to 7.6 (fresh network: 22), the weight norm grows roughly elevenfold (14$\to$158), and the plasticity probe loss rises from 0.91 to 4.4.
+
+All three mitigations remove the effect. ReDo reaches 93.1\%, shrink-and-perturb 92.2\%, and L2 92.0\%, all \emph{above} the fresh network. They therefore keep the benefit of features learned on earlier tasks (positive forward transfer) while avoiding the loss.
+
+The diagnostics differ in \emph{when} they move and \emph{whether} they discriminate. Measuring when each signal of the unmitigated run has covered half of its total change, dormant fraction gets there first (task 24, before accuracy has dropped 1~pt at task 35), followed by weight norm (task 158), effective rank (166), and the plasticity probe (320). The probe, which directly measures the ability to fit new targets, is thus a lagging indicator at our probing budget. Dormant fraction is early but not specific: the L2 run also has 54\% dormant units yet loses no accuracy. Weight norm is the only signal that cleanly separates the failing run from all others (154 vs.\ $\le$34).
 
 \begin{table}[t]
 \centering
@@ -125,46 +110,41 @@ ReDo            & \textbf{93.1} & 0.29 & 25 \\
 
 \begin{figure}[t]
 \centering
-\includegraphics[width=\columnwidth]{pmnist.png}
-\caption{TODO: permuted MNIST, 4-panel version.}
+\includegraphics[width=\columnwidth]{report_pmnist.pdf}
+\caption{Permuted MNIST over 500 tasks (mean $\pm$ 95\% CI, 3 seeds). Without mitigation, accuracy and effective rank fall while dormant fraction and weight norm grow; all three mitigations stay at or above the fresh-network reference.}
 \label{fig:pmnist}
 \end{figure}
 
 \subsection{RQ1b: Standard RL stressors do not cause performance loss}
-\begin{outline}
-  \item Breakout task shifts (Fig.~\ref{fig:shift}, new compact figure: return per segment + dormant + weight norm). Baseline end-of-segment return \emph{rises} 5.3$\to$6.1 over 10 shifts; fresh net stays $\approx$4.4--5.4. Yet dormant 0.38$\to$0.66, weight norm 25$\to$63, srank 66$\to$40. $\Rightarrow$ diagnostics degrade, performance does not: the shifted tasks share structure, so transfer outweighs any plasticity cost.
-  \item Replay ratio: RR 4 is \emph{best} (eval 15.8 vs 11.4 at RR 1); RR 8/16 slightly lower, weight norm grows with RR (53$\to$143). No primacy-bias collapse within 1M steps at this scale.
-  \item Game cycling pilot: every agent's return drops on later games including the fresh reference, so it can't isolate plasticity loss $\to$ motivates the $k$-sweep. Dormant 0.28$\to$0.80 without mitigation.
-  \item Honest framing: this is a useful negative result, not a failure -- diagnostics are cheap to compute but can't be read as performance predictors on their own.
-\end{outline}
+The RL analogue of permuted MNIST does not reproduce the effect. On Breakout with observation channels re-permuted every 200k steps (Fig.~\ref{fig:shift}), the unmitigated agent's return at the end of each segment \emph{rises} from 5.3 on the first task to 6.1 on the last, while the fresh network stays between 4.4 and 5.4. Yet its diagnostics degrade just as in permuted MNIST: dormant fraction 0.38$\to$0.66, srank 66$\to$40, weight norm 25$\to$63. The mitigations keep the diagnostics healthy but end with the same return as the baseline (4.8--5.0 averaged over the last 10\% of training, vs.\ 4.9). The permuted tasks share all of Breakout's dynamics and reward structure, so transfer from earlier tasks outweighs any lost plasticity at this scale.
+
+Raising the replay ratio, the stressor behind the primacy bias~\cite{nikishin2022primacy}, gives a similar picture over 1M environment steps. Weight norm grows with the replay ratio (53, 87, 121, 143 for ratios 1, 4, 8, 16), but greedy evaluation return is highest at ratio 4 (15.8 vs.\ 11.4 at ratio 1), and ratios 8 and 16 stay within seed noise of ratio 1.
+
+Finally, a pilot cycling through Breakout, Space Invaders and Asterix (2 seeds) drives the dormant fraction from 0.28 to 0.80, but return on later games drops for the fresh-reset agent as well, so this design cannot separate plasticity loss from differences in game difficulty. Together these runs give a useful negative result: \emph{degraded diagnostics do not by themselves imply degraded learning}, and the choice of stressor decides whether plasticity loss is visible at all.
 
 \begin{figure}[t]
 \centering
-\includegraphics[width=\columnwidth]{breakout_shift.png}
-\caption{TODO: Breakout task shifts, compact version.}
+\includegraphics[width=\columnwidth]{report_breakout_shift.pdf}
+\caption{MinAtar Breakout with observation channels re-permuted every 200k steps (grey lines), 3 seeds. Without mitigation the diagnostics degrade (dormant fraction, srank, weight norm), yet training return does not fall below the fresh-network reference.}
 \label{fig:shift}
 \end{figure}
 
 \subsection{RQ1c + RQ2: Prior training impairs learning a new game}
-\begin{outline}
-  \item Fig.~\ref{fig:ksweep} (existing \texttt{figures/ksweep.png}, full width \texttt{figure*}). Asterix return after 200k steps: $k=0$: 2.3, $k=1$: 2.0, $k=2$: 0.95, $k=4$: 0.92, $k=8$: 0.70. Steady decline beyond $k=1$ $\Rightarrow$ consistent with plasticity loss, not just negative transfer. (Caveat: drop is mostly between $k=1$ and $k=2$, then flatter; discuss.)
-  \item RR 4: $\approx$0.9 already at $k=0$ -- high replay ratio hurts learning a new game from scratch; flat in $k$.
-  \item RQ2: across the 12 $k=8$ runs, weight norm at the switch vs Asterix return: Spearman $\rho=-0.85$ ($p<0.01$); dormant fraction $\rho=-0.30$ ($p=0.34$). Consistent with pMNIST where L2 kept many dormant units but no loss.
-\end{outline}
+The $k$-sweep isolates the effect in RL (Fig.~\ref{fig:ksweep}, left). A fresh network reaches an Asterix return of 2.29 after 200k steps. After one prior segment it still reaches 2.03, within the seed-to-seed confidence interval. After two segments the return falls to 0.95, and it keeps declining with more prior training: 0.92 at $k=4$ and 0.70 at $k=8$, a 69\% loss relative to the fresh network. One-off negative transfer from the preceding game would predict a drop already at $k=1$ (the same game, Space Invaders, always precedes Asterix) followed by a plateau. Instead, the deficit grows with the \emph{amount} of prior training, the signature of plasticity loss. Most of the drop occurs between $k=1$ and $k=2$, the first schedule that includes both prior games, so with three seeds we cannot rule out that learning two games contributes beyond training time alone.
+
+At replay ratio 4 the agent is already impaired at $k=0$ (0.91) and stays flat in $k$: with four updates per environment step, even a fresh network learns Asterix far more slowly, so additional prior training has little left to take away.
+
+To test which diagnostic predicts the deficit (RQ2), we correlate each $k=8$ run's Asterix return with its diagnostics at the moment of the switch, pooling all four mitigation arms (12 runs; Fig.~\ref{fig:ksweep}, middle and right). Weight norm is strongly predictive (Spearman $\rho=-0.85$, $p<0.001$), while dormant fraction is not ($\rho=-0.30$, $p=0.34$). Without mitigation, the weight norm at the switch also grows steadily with prior training (28, 37, 48, 64 for $k=1,2,4,8$), in step with the falling return. This mirrors permuted MNIST, where L2 kept many dormant units without losing accuracy: across both settings, weight-norm growth tracks lost learning ability, and dormancy does not.
 
 \begin{figure*}[t]
 \centering
-\includegraphics[width=\textwidth]{ksweep.png}
+\includegraphics[width=\textwidth]{report_ksweep.pdf}
 \caption{Learning Asterix after $k$ prior segments. Left: return after 200k steps (mean $\pm$ 95\% CI, 3 seeds). Middle/right: per-run return at $k=8$ vs.\ weight norm and dormant fraction at the switch.}
 \label{fig:ksweep}
 \end{figure*}
 
 \subsection{RQ3: Mitigations in RL}
-\begin{outline}
-  \item Table~\ref{tab:kmit}: at $k=8$, L2 1.57 recovers $\sim$55\% of the gap to fresh; S\&P 1.03; ReDo 0.94; none 0.70.
-  \item Breakout shifts: all mitigations end at or above baseline (S\&P best mid-run, 6.7--7.1); compute cost: report steps/sec per mitigation from \texttt{steps\_per\_sec} (TODO pull numbers).
-  \item Contrast with pMNIST where ReDo was best: ReDo only targets dormant units, and in RL dormant fraction is not the bottleneck; L2 targets weight norm, which is.
-\end{outline}
+Table~\ref{tab:kmit} compares the mitigations at $k=8$. L2 is the most effective, raising Asterix return from 0.70 to 1.57 and recovering 55\% of the gap to a fresh network. Shrink-and-perturb gives a small but consistent improvement (1.02, 95\% CI 0.95--1.10, vs.\ 0.54--0.86 for the baseline), and ReDo's gain (0.94) is within seed noise. This ranking reverses permuted MNIST, where ReDo was best. ReDo acts only on dormant units, which the correlation analysis shows are not the bottleneck in this setting. L2 directly limits weight growth, the signal most strongly tied to the deficit. Shrink-and-perturb also shrinks the weights, but only periodically, and its weight norms at the switch (26--29) sit between L2 ($\approx$16) and ReDo ($\approx$35), as does its return. No mitigation added measurable compute: throughput stayed between 1{,}850 and 2{,}200 environment steps/s in every arm, within run-to-run variation.
 
 \begin{table}[t]
 \centering
@@ -177,7 +157,7 @@ Configuration & Return \\
 fresh network ($k=0$) & 2.30 \\
 none & 0.70 \\
 L2 & \textbf{1.57} \\
-shrink \& perturb & 1.03 \\
+shrink \& perturb & 1.02 \\
 ReDo & 0.94 \\
 \bottomrule
 \end{tabular}
@@ -185,18 +165,17 @@ ReDo & 0.94 \\
 
 % ---------------------------------------------------------------------------
 \section{Discussion and Reflection}
-\begin{outline}
-  \item Main takeaway: weight-norm growth is the most reliable early signal across both settings; dormant fraction is popular but misleading on its own.
-  \item Why single-game shifts didn't hurt: shared dynamics / reward structure; small networks at 2M steps may be below the regime where the literature sees collapse.
-  \item Limitations: 2--3 seeds; small MinAtar returns with high variance; single hyperparameter per mitigation (no tuning of weight-decay or ReDo $\tau$); 200k-step Asterix budget; no continual backprop (stretch goal not done).
-  \item Reflection (rubric item): plan changes -- Colab/SB3 $\to$ local custom DQN, why; what went wrong (Windows CUDA process-kill crash, console-window closure killed a sweep, first MNIST net too large to show the effect); what we'd do next (more seeds, tune L2 strength, test whether weight-norm-triggered resets beat fixed schedules).
-\end{outline}
+\textbf{Weight norm over dormancy.} The clearest pattern across our experiments is that weight-norm growth tracks lost learning ability, while the dormant-unit fraction, one of the most widely used diagnostics, does not on its own. In permuted MNIST, dormancy rose earliest but also stayed high under L2, which lost no accuracy. In RL, it was uncorrelated with the Asterix deficit, and the mitigation that limits weight growth directly (L2) outperformed the one that targets dormant units (ReDo). This agrees with the view of Lyle et al.~\cite{lyle2023understanding} that plasticity loss has several interacting causes, and it suggests that practitioners should monitor weight norm alongside, not instead of, representation statistics. The plasticity probe, though the most direct measure, lagged the accuracy decline at our 200-step budget and is the most expensive signal to compute.
+
+\textbf{Why the standard RL stressors were benign.} Permuted observations within Breakout leave the game's dynamics and rewards unchanged, so much of what the network has learned stays useful, and positive transfer outweighs the lost plasticity. High replay ratios hurt in prior work at larger scale and over longer horizons; within 1M steps, our small network still benefited from extra updates up to ratio 4. Plasticity loss appeared only when the new task shared little with the old ones (a new game). This also matches the supervised setting, where random pixel permutations share no input structure from task to task. The practical lesson is that the choice of benchmark can hide or reveal the effect, and that degraded diagnostics should not be read as degraded performance without a fresh-network reference.
+
+\textbf{Limitations.} We used three seeds (two in the pilot), and MinAtar returns are noisy, so smaller differences, such as ReDo vs.\ no mitigation in RL, are not resolved. Each mitigation was run with a single hyperparameter setting taken from the literature, so the ranking could change with tuning. The Asterix budget of 200k steps is short, and most of the $k$-sweep deficit appears between $k=1$ and $k=2$, so more seeds and intermediate $k$ values are needed to separate the effect of training time from that of training on several games. Continual backpropagation~\cite{dohare2024loss}, a stretch goal in our proposal, was not evaluated.
+
+\textbf{Reflection.} Our proposal assumed Google Colab and Stable-Baselines3. Early on we moved to a local laptop GPU, so that long sweeps could run unattended overnight without session limits, and to our own DQN, which gave us the access to network internals that the diagnostics need and made CUDA-graph acceleration possible. This was the decision that made 87 runs feasible. Running on Windows had a cost: we found that force-killing one CUDA process could crash others running at the same time, and closing a console window silently killed an overnight sweep, which led us to build a resumable runner with graceful stopping. Our first permuted-MNIST network was too large to show any effect within 50 tasks; testing in a cheap setting before committing to long RL runs saved us from the same mistake at larger scale. Most importantly, when the planned RL stressors showed no performance loss, we treated this as a result rather than a failure and designed the $k$-sweep to test the question directly. With more time we would add seeds, tune the L2 strength, and test whether resets triggered by weight-norm growth beat resets on a fixed schedule.
 
 % ---------------------------------------------------------------------------
 \section{Conclusion}
-\begin{outline}
-  \item 3--4 sentences: answer RQ1--3 in one line each; point to repo for full reproduction (one command per sweep).
-\end{outline}
+We studied plasticity loss on a single laptop GPU. \textbf{RQ1:} plasticity loss is easy to induce in permuted MNIST (92.3\%$\to$85.8\% accuracy), but in RL it appeared only when an agent with prior training had to learn a new game (Asterix return 2.29$\to$0.70), not under permuted observations or high replay ratios, even though both degraded every diagnostic. \textbf{RQ2:} weight-norm growth was the most reliable signal of lost learning ability in both settings; dormant-unit fraction was not. \textbf{RQ3:} ReDo, shrink-and-perturb and L2 all prevented the loss in permuted MNIST, with ReDo best; in RL, L2 was most effective, recovering 55\% of the gap to a fresh network, and no mitigation added measurable compute. Every experiment can be reproduced with one command per sweep from the accompanying repository.
 
 \section*{Team Roles and Contributions}
 \begin{outline}
